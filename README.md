@@ -1,6 +1,9 @@
 # Protect Camera Card
 
-A Home Assistant Lovelace card for UniFi Protect cameras.
+Home Assistant Lovelace cards for UniFi Protect cameras. One file, two cards:
+
+- **`protect-camera-card`:** the full card with a snapshot overview, live view and events per camera.
+- **`protect-events-card`:** a compact row with the latest few events, for dashboards without room for the full card. See [Events card](#events-card).
 
 ![Overview with snapshots, event counts per camera and the latest events](docs/overview.jpg)
 
@@ -25,13 +28,13 @@ The overview uses snapshots only. Live streaming starts only for the camera you 
 ### HACS (custom repository)
 
 1. HACS → three-dot menu → **Custom repositories**.
-2. Add `https://github.com/trikkssitt/protect-camera-card` with type **Dashboard**.
-3. Install **Protect Camera Card** and reload the browser.
+2. Add `https://github.com/trikkssitt-homeassistant/protect-camera-card` with type **Dashboard**.
+3. Install **Protect Camera Card** and reload the browser. Both cards come in the same file.
 
 ### Manual
 
 1. Copy `dist/protect-camera-card.js` to `/config/www/protect-camera-card.js`.
-2. Add a dashboard resource: URL `/local/protect-camera-card.js?v=0.4.1`, type **JavaScript module**. Change `?v=` on every update so browsers fetch the new file.
+2. Add a dashboard resource: URL `/local/protect-camera-card.js?v=0.5.1`, type **JavaScript module**. Change `?v=` on every update so browsers fetch the new file.
 
 ## Configuration
 
@@ -98,7 +101,36 @@ cameras:
       - lock.front_door
 ```
 
-### Theming
+## Events card
+
+`protect-events-card` shows the latest events as a row of thumbnails with kind, time and camera, for example as "At the door" on a wall tablet. Tap an event to play the recording in a dialog. It uses the same media source and camera matching as the full card.
+
+```yaml
+type: custom:protect-events-card
+title: At the door
+count: 3
+cameras:
+  - camera.front_door_medium
+  - entity: camera.driveway_medium
+    protect_name: Driveway
+more_path: /dashboard-cameras/0
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `title` | translated "Recent events" | Card title. `false` hides it. |
+| `count` | `3` | Number of events, shown as columns. |
+| `cameras` | all cameras | Only show events from these cameras. Entity IDs, or objects with `entity`, `name`, `protect_name` and `protect_id` as in the full card. Without it, the card shows Protect's *All cameras* list. |
+| `event_type` | `all` | `all`, `smart`, `motion`, `ring` or `audio`. |
+| `exclude` | `[audio]` | Event kinds to hide, as in the full card. |
+| `events_refresh_seconds` | `60` | Event refresh interval (minimum 20). |
+| `more_path` | none | Dashboard path for an "All cameras" link in the header, for example the view with the full card. |
+| `nvr_id` | first console | Pick a console when you have several. |
+| `language` | Home Assistant's language | `en` or `nb`. |
+
+With `cameras` set, the card looks up the camera of each candidate event before showing it, so the row can take a moment to fill on first load.
+
+## Theming
 
 Each event kind has its own icon, shown in the secondary text color, so kinds are told apart without relying on color. The colors are CSS variables that a theme can override:
 
@@ -108,7 +140,7 @@ Each event kind has its own icon, shown in the secondary text color, so kinds ar
 | `--protect-event-<kind>-color` | `--protect-event-color` | One kind: `person`, `vehicle`, `animal`, `package`, `ring`, `motion`, `audio`, `other`. |
 | `--protect-live-color` | text color | The dot next to "Live" in the camera view. |
 
-On snapshot tiles, icons follow the white caption text unless a kind color is set.
+On snapshot tiles, icons follow the white caption text unless a kind color is set. The events card uses the same variables.
 
 ```yaml
 # In a theme
@@ -126,10 +158,10 @@ protect-event-person-color: var(--primary-color)
 ## Development
 
 ```sh
-npm test    # parser and formatting tests, no dependencies
+npm test    # parser, formatting and event selection tests, no dependencies
 ```
 
-Releases are created from tags (`v0.4.1`). The tag must match `CARD_VERSION` in the card.
+Releases are created from tags (`v0.5.1`). The tag must match `CARD_VERSION` in the card.
 
 ## License
 

@@ -25,10 +25,13 @@ function loadCard() {
   ctx.window = ctx;
   vm.createContext(ctx);
   vm.runInContext(src, ctx);
-  return registry.get("protect-camera-card")._internals;
+  return {
+    ...registry.get("protect-camera-card")._internals,
+    events: registry.get("protect-events-card")?._internals,
+  };
 }
 
-const { parseEvent, fmtTime, pickLang, I18N } = loadCard();
+const { parseEvent, fmtTime, pickLang, I18N, events } = loadCard();
 
 // 0x67300000 = 1731198976 s
 const ID = "67300000aaaaaaaaaaaaaaaa";
@@ -151,4 +154,37 @@ test("cameraFromVideoUrl: camera id from a resolved event clip URL", () => {
 test("cameraFromVideoUrl: event proxy URL and junk give null", () => {
   assert.equal(cameraFromVideoUrl("/api/unifiprotect/video/nvr1/67300000aaaaaaaaaaaaaaaa"), null);
   assert.equal(cameraFromVideoUrl(undefined), null);
+});
+
+// protect-events-card
+
+test("events card is registered", () => {
+  assert.ok(events, "protect-events-card should be defined");
+  assert.equal(events.EVENTS_DEFAULTS.count, 3);
+});
+
+const evs = (...kinds) => kinds.map((kind, i) => ({ id: `e${i}`, kind }));
+
+test("pickRecent keeps order and stops at count", () => {
+  const out = events.pickRecent(evs("person", "motion", "ring", "vehicle"), { count: 2 });
+  assert.deepEqual(Array.from(out, (e) => e.id), ["e0", "e1"]);
+});
+
+test("pickRecent drops excluded kinds", () => {
+  const out = events.pickRecent(evs("audio", "person", "audio", "ring"), { count: 3, exclude: ["audio"] });
+  assert.deepEqual(Array.from(out, (e) => e.id), ["e1", "e3"]);
+});
+
+test("pickRecent filters by camera, keeps events whose camera is still unknown", () => {
+  const cams = { e0: "camA", e1: "camB", e2: null, e3: undefined, e4: "camA" };
+  const out = events.pickRecent(evs("person", "person", "person", "person", "person"), {
+    count: 5,
+    allowed: new Set(["camA"]),
+    cameraOf: (id) => cams[id],
+  });
+  assert.deepEqual(Array.from(out, (e) => e.id), ["e0", "e3", "e4"]);
+});
+
+test("pickRecent handles missing input", () => {
+  assert.deepEqual(Array.from(events.pickRecent(null)), []);
 });

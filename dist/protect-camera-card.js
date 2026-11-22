@@ -10,11 +10,14 @@
  * Events come from the UniFi Protect integration's media source (the same source as the
  * Media panel in HA). No extra integrations are required.
  *
+ * protect-events-card (same file): the latest few events as a row of thumbnails, for
+ * dashboards with no room for the full card. Tap an event to play it in a dialog.
+ *
  * Note: events are read by interpreting media source IDs and titles produced by the
  * UniFi Protect integration. These are not a public API and may change between HA releases.
  */
 
-const CARD_VERSION = "0.5.0";
+const CARD_VERSION = "0.5.1";
 
 const DEFAULTS = {
   title: null, // null: translated default
@@ -280,7 +283,7 @@ function fmtTime(ev, L = I18N.en, locale = "en", now = new Date()) {
  * to its Protect camera ID: protect_id, then protect_name, then automatic name matching.
  */
 async function discoverProtect(hass, cams, nvrId, L) {
-const browse = (id) => hass.callWS({ type: "media_source/browse_media", media_content_id: id });
+  const browse = (id) => hass.callWS({ type: "media_source/browse_media", media_content_id: id });
   const root = await browse("media-source://unifiprotect");
   let consoles = /:browse$/.test(root.media_content_id || "") ? [root] : root.children || [];
   if (nvrId) {
@@ -1657,7 +1660,9 @@ class ProtectEventsCard extends HTMLElement {
     const cameraOf = (id) => (this._eventCam.has(id) ? this._eventCam.get(id) : undefined);
     // Ask for a few extra so filtering by camera still fills the row.
     const pool = pickRecent(this._recent, { count: this._config.count * 4, exclude: this._config.exclude || [] });
-    this._attribute(pool.slice(0, this._config.count * 2));
+    // With a camera filter, every candidate needs its camera, or events from other cameras
+    // beyond the first few would slip through unfiltered.
+    this._attribute(allowed ? pool : pool.slice(0, this._config.count));
     return pickRecent(pool, { count: this._config.count, cameraOf, allowed });
   }
 
