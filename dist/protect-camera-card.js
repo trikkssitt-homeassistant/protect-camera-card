@@ -14,7 +14,7 @@
  * UniFi Protect integration. These are not a public API and may change between HA releases.
  */
 
-const CARD_VERSION = "0.4.1";
+const CARD_VERSION = "0.5.0";
 
 const DEFAULTS = {
   title: null, // null: translated default
@@ -273,6 +273,66 @@ function fmtTime(ev, L = I18N.en, locale = "en", now = new Date()) {
   if (diff === 0) return t;
   if (diff === 1) return `${L.yesterday} ${t}`;
   return `${d.toLocaleDateString(locale, { day: "numeric", month: "short" })} ${t}`;
+}
+
+/**
+ * Finds the UniFi Protect console in the media source and links each configured camera
+ * to its Protect camera ID: protect_id, then protect_name, then automatic name matching.
+ */
+async function discoverProtect(hass, cams, nvrId, L) {
+const browse = (id) => hass.callWS({ type: "media_source/browse_media", media_content_id: id });
+  const root = await browse("media-source://unifiprotect");
+  let consoles = /:browse$/.test(root.media_content_id || "") ? [root] : root.children || [];
+  if (nvrId) {
+    consoles = consoles.filter((c) => (c.media_content_id || "").includes(nvrId));
+  }
+  let con = consoles[0];
+  if (!con) throw new Error(L.no_console);
+  if (!con.children) con = await browse(con.media_content_id);
+  const nvr = con.media_content_id.replace("media-source://unifiprotect/", "").split(":")[0];
+  const protectCams = (con.children || [])
+    .map((c) => ({ id: c.media_content_id.split(":").pop(), title: c.title }))
+    .filter((c) => c.id !== "all");
+
+  const ids = new Map();
+  for (const cam of cams) {
+    if (cam.protect_id) {
+      ids.set(cam.key, cam.protect_id);
+      continue;
+    }
+    if (cam.protect_name) {
+      const hit = protectCams.find((p) => norm(p.title) === norm(cam.protect_name));
+      if (hit) ids.set(cam.key, hit.id);
+      continue;
+    }
+    // Automatic: the Protect name is usually the start of the entity name or ID.
+    const st = hass.states[cam.entity];
+    const cands = [norm(st?.attributes.friendly_name), norm(cam.entity.split(".")[1])];
+    let best = null;
+    for (const p of protectCams) {
+      const n = norm(p.title);
+      if (n && cands.some((c) => c.startsWith(n)) && (!best || n.length > norm(best.title).length)) {
+        best = p;
+      }
+    }
+    if (best) ids.set(cam.key, best.id);
+  }
+  const missing = cams.filter((c) => !ids.has(c.key));
+  if (missing.length) {
+    console.warn(
+      "[protect-camera-card] No Protect camera found for:",
+      missing.map((c) => c.entity),
+      "Available names:",
+      protectCams.map((p) => p.title)
+    );
+  }
+  return {
+    nvr,
+    ids,
+    keyById: new Map([...ids].map(([key, id]) => [id, key])),
+    titleById: new Map(protectCams.map((p) => [p.id, p.title])),
+    titles: protectCams.map((p) => p.title),
+  };
 }
 
 const STYLE = `
@@ -1078,58 +1138,7 @@ class ProtectCameraCard extends HTMLElement {
   }
 
   async _discover() {
-    const root = await this._browse("media-source://unifiprotect");
-    let consoles = /:browse$/.test(root.media_content_id || "") ? [root] : root.children || [];
-    if (this._config.nvr_id) {
-      consoles = consoles.filter((c) => (c.media_content_id || "").includes(this._config.nvr_id));
-    }
-    let con = consoles[0];
-    if (!con) throw new Error(this._L.no_console);
-    if (!con.children) con = await this._browse(con.media_content_id);
-    const nvr = con.media_content_id.replace("media-source://unifiprotect/", "").split(":")[0];
-    const protectCams = (con.children || [])
-      .map((c) => ({ id: c.media_content_id.split(":").pop(), title: c.title }))
-      .filter((c) => c.id !== "all");
-
-    const ids = new Map();
-    for (const cam of this._cams) {
-      if (cam.protect_id) {
-        ids.set(cam.key, cam.protect_id);
-        continue;
-      }
-      if (cam.protect_name) {
-        const hit = protectCams.find((p) => norm(p.title) === norm(cam.protect_name));
-        if (hit) ids.set(cam.key, hit.id);
-        continue;
-      }
-      // Automatic: the Protect name is usually the start of the entity name or ID.
-      const st = this._hass.states[cam.entity];
-      const cands = [norm(st?.attributes.friendly_name), norm(cam.entity.split(".")[1])];
-      let best = null;
-      for (const p of protectCams) {
-        const n = norm(p.title);
-        if (n && cands.some((c) => c.startsWith(n)) && (!best || n.length > norm(best.title).length)) {
-          best = p;
-        }
-      }
-      if (best) ids.set(cam.key, best.id);
-    }
-    const missing = this._cams.filter((c) => !ids.has(c.key));
-    if (missing.length) {
-      console.warn(
-        "[protect-camera-card] No Protect camera found for:",
-        missing.map((c) => c.entity),
-        "Available names:",
-        protectCams.map((p) => p.title)
-      );
-    }
-    return {
-      nvr,
-      ids,
-      keyById: new Map([...ids].map(([key, id]) => [id, key])),
-      titleById: new Map(protectCams.map((p) => [p.id, p.title])),
-      titles: protectCams.map((p) => p.title),
-    };
+    return discoverProtect(this._hass, this._cams, this._config.nvr_id, this._L);
   }
 
   async _loadEvents() {
@@ -1442,6 +1451,344 @@ class ProtectCameraCard extends HTMLElement {
   }
 }
 
+/* ======================================================================================
+ * protect-events-card
+ * The latest few events as a row of thumbnails, for a dashboard that has no room for the
+ * full camera card (a wall tablet's "At the door"). Tap an event to play its recording in
+ * a dialog. Shares discovery, parsing and the media source with protect-camera-card.
+ * ==================================================================================== */
+
+const EVENTS_DEFAULTS = {
+  title: null, // null: translated "Recent events"; false hides the title row
+  count: 3,
+  event_type: "all",
+  exclude: ["audio"],
+  events_refresh_seconds: 60,
+  cameras: null, // null: every Protect camera ("All cameras")
+  more_path: null, // shows a link to e.g. the full camera view
+};
+
+const EVENTS_I18N = {
+  en: { more: "All cameras", close: "Close" },
+  nb: { more: "Alle kameraer", close: "Lukk" },
+};
+
+/**
+ * The events the strip shows: newest first, hidden kinds removed, at most `count`.
+ * When `allowed` (a Set of Protect camera IDs) is given, only events whose camera is known
+ * to be in it are kept; events whose camera is still unknown are kept until it is known.
+ */
+function pickRecent(items, { count = 3, exclude = [], cameraOf = () => undefined, allowed = null } = {}) {
+  const out = [];
+  for (const ev of Array.from(items || [])) {
+    if (exclude.includes(ev.kind)) continue;
+    if (allowed) {
+      const cam = cameraOf(ev.id);
+      if (cam !== undefined && (cam === null || !allowed.has(cam))) continue;
+    }
+    out.push(ev);
+    if (out.length >= count) break;
+  }
+  return out;
+}
+
+const EVENTS_STYLE = `
+  :host { display: block; }
+  ha-card { padding: 16px; }
+  .wrap { color: var(--primary-text-color); }
+  button { font: inherit; color: inherit; }
+  .head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+  .head h2 { margin: 0; font-size: 15px; font-weight: 400; color: var(--secondary-text-color); }
+  .more { all: unset; cursor: pointer; font-size: 15px; font-weight: 500; min-height: 44px; display: flex; align-items: center; }
+  .more:focus-visible, .item:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; border-radius: 8px; }
+  .row { display: grid; grid-template-columns: repeat(var(--count, 3), minmax(0, 1fr)); gap: 12px; }
+  .item { all: unset; cursor: pointer; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .thumb { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 10px;
+    background: rgba(127,127,127,.18); }
+  .l1 { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 500; min-width: 0; }
+  .l1 .lbl { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .l1 .tm { font-size: 13px; font-weight: 400; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
+  .l2 { font-size: 13px; color: var(--secondary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kind { --mdc-icon-size: 18px; display: inline-flex; flex: none;
+    color: var(--k, var(--protect-event-color, var(--secondary-text-color))); }
+  .k-person { --k: var(--protect-event-person-color); }
+  .k-vehicle { --k: var(--protect-event-vehicle-color); }
+  .k-animal { --k: var(--protect-event-animal-color); }
+  .k-package { --k: var(--protect-event-package-color); }
+  .k-ring { --k: var(--protect-event-ring-color); }
+  .k-motion { --k: var(--protect-event-motion-color); }
+  .k-audio { --k: var(--protect-event-audio-color); }
+  .k-other { --k: var(--protect-event-other-color); }
+  .note { color: var(--secondary-text-color); font-size: 14px; padding: 4px 0; }
+  dialog { padding: 0; border: 0; border-radius: 16px; background: #000; color: #fff;
+    width: min(1100px, calc(100vw - 48px)); box-shadow: 0 8px 32px rgba(0,0,0,.4); }
+  dialog::backdrop { background: rgba(0,0,0,.6); }
+  .dlg { position: relative; aspect-ratio: 16 / 9; display: grid; place-items: center; }
+  .dlg video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+  .dlg .cap { position: absolute; left: 16px; top: 12px; font-size: 15px; text-shadow: 0 1px 2px rgba(0,0,0,.7); }
+  .dlg .x { all: unset; cursor: pointer; position: absolute; top: 8px; right: 8px; width: 44px; height: 44px;
+    display: grid; place-items: center; border-radius: 50%; background: rgba(0,0,0,.55); }
+  .dlg .x:focus-visible { outline: 2px solid #fff; }
+`;
+
+class ProtectEventsCard extends HTMLElement {
+  static _internals = { pickRecent, EVENTS_DEFAULTS };
+
+  static getStubConfig() {
+    return { count: 3 };
+  }
+
+  setConfig(config) {
+    if (!config || typeof config !== "object") throw new Error("Invalid configuration");
+    if (config.cameras != null && !Array.isArray(config.cameras)) throw new Error("cameras must be a list");
+    this._config = { ...EVENTS_DEFAULTS, ...config };
+    this._cams = (this._config.cameras || []).map((c, i) => ({
+      ...(typeof c === "string" ? { entity: c } : c),
+      key: `c${i}`,
+    }));
+    this._protect = null;
+    this._recent = null;
+    this._error = null;
+    this._eventCam = new Map();
+    this._signed = new Map();
+    if (this._root) {
+      this._render();
+      this._load();
+      this._startTimer();
+    }
+  }
+
+  set hass(hass) {
+    const first = !this._hass;
+    this._hass = hass;
+    if (!this._root) this._init();
+    if (first) {
+      this._render();
+      this._load();
+    }
+  }
+
+  get _L() {
+    return I18N[pickLang(this._config, this._hass)];
+  }
+
+  get _E() {
+    return EVENTS_I18N[pickLang(this._config, this._hass)] || EVENTS_I18N.en;
+  }
+
+  get _locale() {
+    return this._config?.language || this._hass?.locale?.language || this._hass?.language || "en";
+  }
+
+  getCardSize() {
+    return 3;
+  }
+
+  getGridOptions() {
+    return { columns: 12, rows: "auto" };
+  }
+
+  connectedCallback() {
+    this._startTimer();
+    this._onVis = this._onVis || (() => !document.hidden && this._load());
+    document.addEventListener("visibilitychange", this._onVis);
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._timer);
+    if (this._onVis) document.removeEventListener("visibilitychange", this._onVis);
+    this._closeClip();
+  }
+
+  _startTimer() {
+    clearInterval(this._timer);
+    if (!this._config) return;
+    const s = Math.max(20, Number(this._config.events_refresh_seconds) || 60);
+    this._timer = setInterval(() => !document.hidden && this._load(), s * 1000);
+  }
+
+  _init() {
+    const sr = this.attachShadow({ mode: "open" });
+    sr.innerHTML = `<style>${EVENTS_STYLE}</style><ha-card><div class="wrap"></div></ha-card>`;
+    this._root = sr.querySelector(".wrap");
+    this._root.addEventListener("click", (e) => this._onClick(e));
+  }
+
+  async _load() {
+    if (!this._hass || !this._config || this._loading) return;
+    this._loading = true;
+    try {
+      if (!this._protect) this._protect = await discoverProtect(this._hass, this._cams, this._config.nvr_id, this._L);
+      const nvr = this._protect.nvr;
+      const res = await this._hass.callWS({
+        type: "media_source/browse_media",
+        media_content_id: `media-source://unifiprotect/${nvr}:browse:all:${this._config.event_type}:recent:1`,
+      });
+      this._recent = (res.children || []).map((it) => parseEvent(it, this._L));
+      this._error = null;
+    } catch (err) {
+      this._error = err?.message || String(err);
+    } finally {
+      this._loading = false;
+    }
+    this._render();
+  }
+
+  /** The camera of each shown event, found from its clip URL (All cameras carries none). */
+  async _attribute(evs) {
+    const todo = evs.filter((ev) => !this._eventCam.has(ev.id));
+    if (!todo.length) return;
+    todo.forEach((ev) => this._eventCam.set(ev.id, undefined));
+    await Promise.all(
+      todo.map(async (ev) => {
+        try {
+          const r = await this._hass.callWS({ type: "media_source/resolve_media", media_content_id: ev.mid });
+          this._eventCam.set(ev.id, cameraFromVideoUrl(r.url));
+        } catch (_) {
+          this._eventCam.set(ev.id, null);
+        }
+      })
+    );
+    this._render();
+  }
+
+  _shown() {
+    const allowed = this._cams.length ? new Set(this._protect?.ids.values() || []) : null;
+    const cameraOf = (id) => (this._eventCam.has(id) ? this._eventCam.get(id) : undefined);
+    // Ask for a few extra so filtering by camera still fills the row.
+    const pool = pickRecent(this._recent, { count: this._config.count * 4, exclude: this._config.exclude || [] });
+    this._attribute(pool.slice(0, this._config.count * 2));
+    return pickRecent(pool, { count: this._config.count, cameraOf, allowed });
+  }
+
+  _camLabel(ev) {
+    const pid = this._eventCam.get(ev.id);
+    if (!pid) return "";
+    const key = this._protect?.keyById.get(pid);
+    const cam = key ? this._cams.find((c) => c.key === key) : null;
+    if (cam) return cam.name || this._hass?.states[cam.entity]?.attributes.friendly_name || cam.entity;
+    return this._protect?.titleById.get(pid) || "";
+  }
+
+  _render() {
+    if (!this._root || !this._config) return;
+    const L = this._L;
+    const E = this._E;
+    const c = this._config;
+    const title = c.title === false ? null : c.title || L.recent;
+    const head =
+      title || c.more_path
+        ? `<div class="head"><h2>${title ? esc(title) : ""}</h2>${
+            c.more_path ? `<button class="more" data-act="more">${esc(E.more)}</button>` : ""
+          }</div>`
+        : "";
+    let body;
+    if (this._error) body = `<div class="note">${esc(L.protect_error)} ${esc(this._error)}</div>`;
+    else if (!this._recent) body = `<div class="note">${esc(L.loading_events)}</div>`;
+    else {
+      const evs = this._shown();
+      body = evs.length
+        ? `<div class="row" style="--count:${Number(c.count) || 3}">${evs
+            .map((ev) => {
+              const cam = this._camLabel(ev);
+              return `<button class="item" data-act="play" data-id="${esc(ev.id)}" aria-label="${esc(`${ev.label}, ${cam} ${fmtTime(ev, L, this._locale)}`)}">
+                <img class="thumb" alt="" ${ev.thumb ? `data-thumb="${esc(ev.thumb)}"` : ""}>
+                <div class="l1">${kindIcon(ev.kind)}<span class="lbl">${esc(ev.label)}</span><span class="tm">${esc(fmtTime(ev, L, this._locale))}</span></div>
+                <div class="l2">${esc(cam) || "&nbsp;"}</div>
+              </button>`;
+            })
+            .join("")}</div>`
+        : `<div class="note">${esc(L.no_events)}</div>`;
+    }
+    // Keep the open dialog when re-rendering.
+    const dlg = this._root.querySelector("dialog");
+    this._root.innerHTML = head + body;
+    if (dlg) this._root.appendChild(dlg);
+    this._root.querySelectorAll("img[data-thumb]").forEach(async (img) => {
+      const path = img.dataset.thumb;
+      delete img.dataset.thumb;
+      try {
+        img.src = await this._sign(path);
+      } catch (_) {
+        /* thumbnail stays empty */
+      }
+    });
+  }
+
+  async _sign(path) {
+    const hit = this._signed.get(path);
+    if (hit && Date.now() - hit.at < 50 * 60 * 1000) return hit.url;
+    const res = await this._hass.callWS({ type: "auth/sign_path", path, expires: 3600 });
+    this._signed.set(path, { url: res.path, at: Date.now() });
+    return res.path;
+  }
+
+  _onClick(e) {
+    const t = e.target.closest("[data-act]");
+    if (!t) return;
+    if (t.dataset.act === "more") {
+      history.pushState(null, "", this._config.more_path);
+      window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+    } else if (t.dataset.act === "play") {
+      this._openClip(t.dataset.id);
+    } else if (t.dataset.act === "close") {
+      this._closeClip();
+    }
+  }
+
+  async _openClip(id) {
+    const ev = (this._recent || []).find((x) => x.id === id);
+    if (!ev) return;
+    const L = this._L;
+    this._closeClip();
+    const cam = this._camLabel(ev);
+    const dlg = document.createElement("dialog");
+    dlg.innerHTML = `<div class="dlg">
+      <div class="msg">${esc(L.loading_clip)}</div>
+      <div class="cap">${esc(ev.label)}${cam ? ` · ${esc(cam)}` : ""} · ${esc(fmtTime(ev, L, this._locale))}</div>
+      <button class="x" data-act="close" aria-label="${esc(this._E.close)}"><ha-icon icon="mdi:close"></ha-icon></button>
+    </div>`;
+    dlg.addEventListener("close", () => this._closeClip());
+    dlg.addEventListener("click", (e) => e.target === dlg && this._closeClip());
+    this._root.appendChild(dlg);
+    dlg.showModal();
+    try {
+      const res = await this._hass.callWS({ type: "media_source/resolve_media", media_content_id: ev.mid });
+      let url = res.url;
+      if (url.startsWith("/") && !url.includes("authSig")) url = await this._sign(url);
+      if (!dlg.isConnected) return;
+      const box = dlg.querySelector(".dlg");
+      box.querySelector(".msg")?.remove();
+      const v = document.createElement("video");
+      v.controls = true;
+      v.autoplay = true;
+      v.playsInline = true;
+      v.src = this._hass.hassUrl ? this._hass.hassUrl(url) : url;
+      box.prepend(v);
+    } catch (err) {
+      const msg = dlg.querySelector(".msg");
+      if (msg) msg.textContent = `${L.clip_failed} ${err?.message || err}`;
+    }
+  }
+
+  _closeClip() {
+    const dlg = this._root?.querySelector("dialog");
+    if (!dlg) return;
+    const v = dlg.querySelector("video");
+    if (v) {
+      v.pause();
+      v.removeAttribute("src");
+      v.load();
+    }
+    if (dlg.open) dlg.close();
+    dlg.remove();
+  }
+}
+
+if (!customElements.get("protect-events-card")) {
+  customElements.define("protect-events-card", ProtectEventsCard);
+}
+
 if (!customElements.get("protect-camera-card")) {
   customElements.define("protect-camera-card", ProtectCameraCard);
 }
@@ -1450,6 +1797,12 @@ window.customCards.push({
   type: "protect-camera-card",
   name: "Protect Camera Card",
   description: "Snapshot overview, live view and UniFi Protect events per camera.",
-  documentationURL: "https://github.com/trikkssitt/protect-camera-card",
+  documentationURL: "https://github.com/trikkssitt-homeassistant/protect-camera-card",
+});
+window.customCards.push({
+  type: "protect-events-card",
+  name: "Protect Events Card",
+  description: "The latest UniFi Protect events as a row of thumbnails. Tap one to play it.",
+  documentationURL: "https://github.com/trikkssitt-homeassistant/protect-camera-card",
 });
 console.info(`%cprotect-camera-card ${CARD_VERSION}`, "color:#5b8def;font-weight:600");
