@@ -17,7 +17,7 @@
  * UniFi Protect integration. These are not a public API and may change between HA releases.
  */
 
-const CARD_VERSION = "0.6.0";
+const CARD_VERSION = "0.6.1";
 
 const DEFAULTS = {
   title: null, // null: translated default
@@ -33,6 +33,40 @@ const DEFAULTS = {
 };
 
 const LAYOUTS = ["thumbnails", "list"];
+
+// Keys Home Assistant (or common add-ons) put on any card; never reported as unknown.
+const HA_CARD_KEYS = ["type", "grid_options", "view_layout", "layout_options", "visibility", "card_mod"];
+const CAMERA_CARD_KEYS = [
+  ...Object.keys(DEFAULTS),
+  "layout", "cameras", "start_camera", "start_view", "nvr_id", "language",
+  "live_mode", "webrtc_ice", "webrtc_timeout",
+];
+
+/**
+ * Both cards accept `layout` and `events_layout` for the same setting, so a key copied
+ * from one card works in the other. `key` is the card's own name; the other is an alias.
+ */
+function withLayout(config, key) {
+  const alias = key === "layout" ? "events_layout" : "layout";
+  const value = config[key] ?? config[alias];
+  if (value != null && !LAYOUTS.includes(value)) {
+    throw new Error(`${config[key] != null ? key : alias} must be thumbnails or list, not "${value}".`);
+  }
+  const out = { ...config };
+  delete out[alias];
+  if (value != null) out[key] = value;
+  return out;
+}
+
+/** Option names the card does not know; they are ignored, so the card says so in the console. */
+function unknownKeys(config, known) {
+  return Object.keys(config || {}).filter((k) => !known.includes(k) && !HA_CARD_KEYS.includes(k));
+}
+
+function warnUnknown(card, config, known) {
+  const bad = unknownKeys(config, known);
+  if (bad.length) console.warn(`[${card}] Unknown options are ignored: ${bad.join(", ")}`);
+}
 
 /** Width of the time column in list rows: wider when a row says "yesterday". */
 function timeColumn(times) {
@@ -541,10 +575,8 @@ class ProtectCameraCard extends HTMLElement {
       controls: c.controls || [],
     }));
     const start = startView(config, cams, L); // throws on an invalid start_camera/start_view
-    if (config.events_layout != null && !LAYOUTS.includes(config.events_layout)) {
-      throw new Error(`events_layout must be thumbnails or list, not "${config.events_layout}".`);
-    }
-    this._config = { ...DEFAULTS, ...config };
+    warnUnknown("protect-camera-card", config, CAMERA_CARD_KEYS);
+    this._config = { ...DEFAULTS, ...withLayout(config, "events_layout") };
     this._cams = cams;
     this._start = start;
     this._protect = null;
@@ -1546,10 +1578,10 @@ const EVENTS_DEFAULTS = {
 };
 
 /** Merged events card config. A list shows 10 rows unless `count` is set; thumbnails show 3. */
+const EVENTS_CARD_KEYS = [...Object.keys(EVENTS_DEFAULTS), "events_layout", "nvr_id", "language"];
+
 function eventsConfig(config) {
-  if (config.layout != null && !LAYOUTS.includes(config.layout)) {
-    throw new Error(`layout must be thumbnails or list, not "${config.layout}".`);
-  }
+  config = withLayout(config, "layout");
   const merged = { ...EVENTS_DEFAULTS, ...config };
   if (config.count == null) merged.count = merged.layout === "list" ? 10 : EVENTS_DEFAULTS.count;
   merged.count = Math.max(1, Number(merged.count) || 1);
@@ -1620,7 +1652,7 @@ const EVENTS_STYLE = `
 `;
 
 class ProtectEventsCard extends HTMLElement {
-  static _internals = { pickRecent, EVENTS_DEFAULTS, eventsConfig, timeColumn };
+  static _internals = { pickRecent, EVENTS_DEFAULTS, eventsConfig, timeColumn, withLayout, unknownKeys, EVENTS_CARD_KEYS };
 
   static getStubConfig() {
     return { count: 3 };
@@ -1629,6 +1661,7 @@ class ProtectEventsCard extends HTMLElement {
   setConfig(config) {
     if (!config || typeof config !== "object") throw new Error("Invalid configuration");
     if (config.cameras != null && !Array.isArray(config.cameras)) throw new Error("cameras must be a list");
+    warnUnknown("protect-events-card", config, EVENTS_CARD_KEYS);
     this._config = eventsConfig(config);
     this._cams = (this._config.cameras || []).map((c, i) => ({
       ...(typeof c === "string" ? { entity: c } : c),

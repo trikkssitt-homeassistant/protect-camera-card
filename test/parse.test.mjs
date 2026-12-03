@@ -207,3 +207,22 @@ test("timeColumn: wide only for times longer than HH:MM", () => {
   assert.equal(events.timeColumn(["12:52", "i går 23:10"]), "7.5em");
   assert.equal(events.timeColumn([]), "3.5em");
 });
+
+// The two cards named the same setting differently; each now accepts the other's name.
+test("eventsConfig: accepts events_layout as an alias for layout", () => {
+  const c = events.eventsConfig({ events_layout: "list" });
+  assert.equal(c.layout, "list");
+  assert.equal(c.count, 10);
+  assert.equal("events_layout" in c, false);
+});
+
+test("withLayout: own key wins over the alias, bad values are rejected", () => {
+  assert.equal(events.withLayout({ layout: "thumbnails", events_layout: "list" }, "layout").layout, "thumbnails");
+  assert.equal(events.withLayout({ layout: "list" }, "events_layout").events_layout, "list");
+  assert.throws(() => events.withLayout({ events_layout: "grid" }, "layout"), /events_layout must be/);
+});
+
+test("unknownKeys: reports misspelt options, not keys Home Assistant adds", () => {
+  const cfg = { type: "custom:protect-events-card", grid_options: {}, visibility: [], count: 4, cuont: 4 };
+  assert.deepEqual(Array.from(events.unknownKeys(cfg, events.EVENTS_CARD_KEYS)), ["cuont"]);
+});
