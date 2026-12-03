@@ -1,6 +1,6 @@
 {
   "name": "protect-camera-card",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "private": true,
   "description": "Home Assistant cards for UniFi Protect: snapshot overview, live view and events per camera, plus a compact recent-events card.",
   "license": "MIT",
