@@ -34,7 +34,7 @@ The overview uses snapshots only. Live streaming starts only for the camera you 
 ### Manual
 
 1. Copy `dist/protect-camera-card.js` to `/config/www/protect-camera-card.js`.
-2. Add a dashboard resource: URL `/local/protect-camera-card.js?v=0.5.2`, type **JavaScript module**. Change `?v=` on every update so browsers fetch the new file.
+2. Add a dashboard resource: URL `/local/protect-camera-card.js?v=0.6.0`, type **JavaScript module**. Change `?v=` on every update so browsers fetch the new file.
 
 ## Configuration
 
@@ -67,6 +67,7 @@ cameras:
 | `snapshot_width` | `640` | Width requested for overview snapshots. |
 | `strip_limit` | `16` | Number of events in the overview strip. |
 | `list_limit` | `40` | Number of events in the camera view. |
+| `events_layout` | `thumbnails` | `list` shows events as rows with time, kind and camera (or duration in the camera view), without pictures. Applies to the overview and the camera view. |
 | `live_mode` | WebRTC | Set to `hls` to skip WebRTC and use Home Assistant's player directly. |
 | `webrtc_ice` | `auto` | `auto` tries without ICE servers first (fast on the local network), then with Home Assistant's. `none` or `ha` forces one. |
 | `webrtc_timeout` | `8` | Seconds without data before WebRTC gives up. |
@@ -119,7 +120,8 @@ more_path: /dashboard-cameras/0
 | Option | Default | Description |
 | --- | --- | --- |
 | `title` | translated "Recent events" | Card title. `false` hides it. |
-| `count` | `3` | Number of events, shown as columns. |
+| `layout` | `thumbnails` | `list` shows events as rows with time, kind and camera, without pictures. |
+| `count` | `3`, or `10` with `layout: list` | Number of events: columns with thumbnails, rows with a list. |
 | `cameras` | all cameras | Only show events from these cameras. Entity IDs, or objects with `entity`, `name`, `protect_name` and `protect_id` as in the full card. Without it, the card shows Protect's *All cameras* list. |
 | `event_type` | `all` | `all`, `smart`, `motion`, `ring` or `audio`. |
 | `exclude` | `[audio]` | Event kinds to hide, as in the full card. |
@@ -127,6 +129,15 @@ more_path: /dashboard-cameras/0
 | `more_path` | none | Dashboard path for an "All cameras" link in the header, for example the view with the full card. |
 | `nvr_id` | first console | Pick a console when you have several. |
 | `language` | Home Assistant's language | `en` or `nb`. |
+
+A text-only list, for example beside other cards on a wall tablet:
+
+```yaml
+type: custom:protect-events-card
+title: Events today
+layout: list
+count: 8
+```
 
 With `cameras` set, the card looks up the camera of each candidate event before showing it, so the row can take a moment to fill on first load.
 
@@ -161,7 +172,7 @@ protect-event-person-color: var(--primary-color)
 npm test    # parser, formatting and event selection tests, no dependencies
 ```
 
-Releases are created from tags (`v0.5.2`). The tag must match `CARD_VERSION` in the card.
+Releases are created from tags (`v0.6.0`). The tag must match `CARD_VERSION` in the card.
 
 ## License
 
