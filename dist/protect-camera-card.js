@@ -17,7 +17,7 @@
  * UniFi Protect integration. These are not a public API and may change between HA releases.
  */
 
-const CARD_VERSION = "0.5.2";
+const CARD_VERSION = "0.6.0";
 
 const DEFAULTS = {
   title: null, // null: translated default
@@ -29,7 +29,40 @@ const DEFAULTS = {
   snapshot_width: 640,
   strip_limit: 16,
   list_limit: 40,
+  events_layout: "thumbnails", // thumbnails | list (time and kind, no pictures)
 };
+
+const LAYOUTS = ["thumbnails", "list"];
+
+/** Width of the time column in list rows: wider when a row says "yesterday". */
+function timeColumn(times) {
+  return times.some((t) => String(t).length > 5) ? "7.5em" : "3.5em";
+}
+
+/** Row markup for the list layout: time, kind and an optional trailing text (camera or duration). */
+function listRow({ time, kind, label, trail = "", attrs = "" }) {
+  const body = `<span class="et">${esc(time)}</span><span class="ew">${kindIcon(kind)}<span class="lbl">${esc(
+    label
+  )}</span></span><span class="ec">${esc(trail)}</span>`;
+  return attrs ? `<button class="lrow" ${attrs}>${body}</button>` : `<div class="lrow static">${body}</div>`;
+}
+
+const LIST_STYLE = `
+  .elist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+  .lrow { all: unset; box-sizing: border-box; width: 100%; cursor: pointer; display: grid;
+    grid-template-columns: var(--tw, 3.5em) minmax(0, 1fr) minmax(0, auto); align-items: center; gap: 12px;
+    min-height: 44px; padding: 6px 8px; }
+  .elist > * + * .lrow, .elist > .lrow + .lrow { border-top: 1px solid var(--divider-color, rgba(127,127,127,.2)); }
+  .lrow.static { cursor: default; }
+  .lrow:not(.static):hover { background: rgba(127,127,127,.1); }
+  .lrow[aria-current="true"] { background: rgba(127,127,127,.2); }
+  .lrow:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+  .lrow .et { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .lrow .ew { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .lrow .lbl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lrow .ec { color: var(--secondary-text-color); font-size: 0.85em; text-align: end; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; }
+`;
 
 const I18N = {
   en: {
@@ -508,6 +541,9 @@ class ProtectCameraCard extends HTMLElement {
       controls: c.controls || [],
     }));
     const start = startView(config, cams, L); // throws on an invalid start_camera/start_view
+    if (config.events_layout != null && !LAYOUTS.includes(config.events_layout)) {
+      throw new Error(`events_layout must be thumbnails or list, not "${config.events_layout}".`);
+    }
     this._config = { ...DEFAULTS, ...config };
     this._cams = cams;
     this._start = start;
@@ -578,7 +614,7 @@ class ProtectCameraCard extends HTMLElement {
 
   _init() {
     const sr = this.attachShadow({ mode: "open" });
-    sr.innerHTML = `<style>${STYLE}</style><ha-card><div class="wrap"></div></ha-card>`;
+    sr.innerHTML = `<style>${STYLE}${LIST_STYLE}</style><ha-card><div class="wrap"></div></ha-card>`;
     this._root = sr.querySelector(".wrap");
     this._root.addEventListener("click", (e) => this._onClick(e));
   }
@@ -652,7 +688,7 @@ class ProtectCameraCard extends HTMLElement {
       <div class="grid" style="--cols:${cols}">${tiles}${summary}</div>
       <section class="strip">
         <h3>${esc(L.recent)}</h3>
-        <div class="strip-row" data-strip></div>
+        <div class="${this._config.events_layout === "list" ? "elist" : "strip-row"}" data-strip></div>
       </section>`;
     this._refreshSnaps(true);
     this._renderEventParts();
@@ -1136,7 +1172,7 @@ class ProtectCameraCard extends HTMLElement {
   }
 
   _markSelected() {
-    this._root.querySelectorAll(".ev").forEach((b) => {
+    this._root.querySelectorAll(".ev, .events .lrow").forEach((b) => {
       b.setAttribute("aria-current", String(b.dataset.id === this._view.clip));
     });
   }
@@ -1325,8 +1361,19 @@ class ProtectCameraCard extends HTMLElement {
       all.sort((a, b) => (b.ev.ts ?? 0) - (a.ev.ts ?? 0));
       items = all.slice(0, this._config.strip_limit).map(({ ev, cam }) => ({ ev, cam, name: this._camName(cam) }));
     }
+    const asList = this._config.events_layout === "list";
+    if (asList) strip.style.setProperty("--tw", timeColumn(items.map(({ ev }) => this._time(ev))));
     let html = items
       .map(({ ev, cam, name }) => {
+        if (asList) {
+          return listRow({
+            time: this._time(ev),
+            kind: ev.kind,
+            label: ev.label,
+            trail: name,
+            attrs: cam ? `data-act="openplay" data-key="${cam.key}" data-id="${esc(ev.id)}"` : "",
+          });
+        }
         const body = `
           <img class="thumb" alt="" ${ev.thumb ? `data-thumb="${esc(ev.thumb)}"` : ""}>
           <div class="l1">${kindIcon(ev.kind)}${esc(ev.label)}</div>
@@ -1374,8 +1421,27 @@ class ProtectCameraCard extends HTMLElement {
       list.innerHTML = `<li class="note">${esc(this._parseWarning ? L.parse_none : L.no_events)}</li>`;
       return;
     }
-    list.innerHTML = data.items
-      .slice(0, this._config.list_limit)
+    const shown = data.items.slice(0, this._config.list_limit);
+    const asList = this._config.events_layout === "list";
+    list.classList.toggle("elist", asList);
+    if (asList) {
+      list.style.setProperty("--tw", timeColumn(shown.map((ev) => this._time(ev))));
+      list.innerHTML = shown
+        .map(
+          (ev) =>
+            `<li>${listRow({
+              time: this._time(ev),
+              kind: ev.kind,
+              label: ev.label,
+              trail: ev.duration || "",
+              attrs: `data-act="play" data-key="${key}" data-id="${esc(ev.id)}"`,
+            })}</li>`
+        )
+        .join("");
+      this._markSelected();
+      return;
+    }
+    list.innerHTML = shown
       .map(
         (ev) => `<li>
           <button class="ev" data-act="play" data-key="${key}" data-id="${esc(ev.id)}">
@@ -1476,7 +1542,19 @@ const EVENTS_DEFAULTS = {
   events_refresh_seconds: 60,
   cameras: null, // null: every Protect camera ("All cameras")
   more_path: null, // shows a link to e.g. the full camera view
+  layout: "thumbnails", // thumbnails | list (time and kind, no pictures)
 };
+
+/** Merged events card config. A list shows 10 rows unless `count` is set; thumbnails show 3. */
+function eventsConfig(config) {
+  if (config.layout != null && !LAYOUTS.includes(config.layout)) {
+    throw new Error(`layout must be thumbnails or list, not "${config.layout}".`);
+  }
+  const merged = { ...EVENTS_DEFAULTS, ...config };
+  if (config.count == null) merged.count = merged.layout === "list" ? 10 : EVENTS_DEFAULTS.count;
+  merged.count = Math.max(1, Number(merged.count) || 1);
+  return merged;
+}
 
 const EVENTS_I18N = {
   en: { more: "All cameras", close: "Close" },
@@ -1542,7 +1620,7 @@ const EVENTS_STYLE = `
 `;
 
 class ProtectEventsCard extends HTMLElement {
-  static _internals = { pickRecent, EVENTS_DEFAULTS };
+  static _internals = { pickRecent, EVENTS_DEFAULTS, eventsConfig, timeColumn };
 
   static getStubConfig() {
     return { count: 3 };
@@ -1551,7 +1629,7 @@ class ProtectEventsCard extends HTMLElement {
   setConfig(config) {
     if (!config || typeof config !== "object") throw new Error("Invalid configuration");
     if (config.cameras != null && !Array.isArray(config.cameras)) throw new Error("cameras must be a list");
-    this._config = { ...EVENTS_DEFAULTS, ...config };
+    this._config = eventsConfig(config);
     this._cams = (this._config.cameras || []).map((c, i) => ({
       ...(typeof c === "string" ? { entity: c } : c),
       key: `c${i}`,
@@ -1619,7 +1697,7 @@ class ProtectEventsCard extends HTMLElement {
 
   _init() {
     const sr = this.attachShadow({ mode: "open" });
-    sr.innerHTML = `<style>${EVENTS_STYLE}</style><ha-card><div class="wrap"></div></ha-card>`;
+    sr.innerHTML = `<style>${EVENTS_STYLE}${LIST_STYLE}</style><ha-card><div class="wrap"></div></ha-card>`;
     this._root = sr.querySelector(".wrap");
     this._root.addEventListener("click", (e) => this._onClick(e));
   }
@@ -1699,8 +1777,22 @@ class ProtectEventsCard extends HTMLElement {
     else if (!this._recent) body = `<div class="note">${esc(L.loading_events)}</div>`;
     else {
       const evs = this._shown();
-      body = evs.length
-        ? `<div class="row" style="--count:${Number(c.count) || 3}">${evs
+      const times = evs.map((ev) => fmtTime(ev, L, this._locale));
+      body = !evs.length
+        ? `<div class="note">${esc(L.no_events)}</div>`
+        : c.layout === "list"
+        ? `<div class="elist" style="--tw:${timeColumn(times)}">${evs
+            .map((ev, i) =>
+              listRow({
+                time: times[i],
+                kind: ev.kind,
+                label: ev.label,
+                trail: this._camLabel(ev),
+                attrs: `data-act="play" data-id="${esc(ev.id)}"`,
+              })
+            )
+            .join("")}</div>`
+        : `<div class="row" style="--count:${Number(c.count) || 3}">${evs
             .map((ev) => {
               const cam = this._camLabel(ev);
               return `<button class="item" data-act="play" data-id="${esc(ev.id)}" aria-label="${esc(`${ev.label}, ${cam} ${fmtTime(ev, L, this._locale)}`)}">
@@ -1709,8 +1801,7 @@ class ProtectEventsCard extends HTMLElement {
                 <div class="l2">${esc(cam) || "&nbsp;"}</div>
               </button>`;
             })
-            .join("")}</div>`
-        : `<div class="note">${esc(L.no_events)}</div>`;
+            .join("")}</div>`;
     }
     // Keep the open dialog when re-rendering.
     const dlg = this._root.querySelector("dialog");

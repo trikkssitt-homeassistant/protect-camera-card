@@ -188,3 +188,22 @@ test("pickRecent filters by camera, keeps events whose camera is still unknown",
 test("pickRecent handles missing input", () => {
   assert.deepEqual(Array.from(events.pickRecent(null)), []);
 });
+
+// The list layout shows more rows than the thumbnail row by default; an explicit count wins.
+test("eventsConfig: list shows 10 rows by default, thumbnails 3, count overrides", () => {
+  assert.equal(events.eventsConfig({}).count, 3);
+  assert.equal(events.eventsConfig({ layout: "list" }).count, 10);
+  assert.equal(events.eventsConfig({ layout: "list", count: 5 }).count, 5);
+  assert.equal(events.eventsConfig({ layout: "thumbnails", count: 4 }).count, 4);
+});
+
+test("eventsConfig: rejects an unknown layout", () => {
+  assert.throws(() => events.eventsConfig({ layout: "grid" }), /layout must be thumbnails or list/);
+});
+
+// The time column widens only when a row says "yesterday", so today's list stays compact.
+test("timeColumn: wide only for times longer than HH:MM", () => {
+  assert.equal(events.timeColumn(["12:52", "09:01"]), "3.5em");
+  assert.equal(events.timeColumn(["12:52", "i går 23:10"]), "7.5em");
+  assert.equal(events.timeColumn([]), "3.5em");
+});
