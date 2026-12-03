@@ -34,7 +34,7 @@ The overview uses snapshots only. Live streaming starts only for the camera you 
 ### Manual
 
 1. Copy `dist/protect-camera-card.js` to `/config/www/protect-camera-card.js`.
-2. Add a dashboard resource: URL `/local/protect-camera-card.js?v=0.5.1`, type **JavaScript module**. Change `?v=` on every update so browsers fetch the new file.
+2. Add a dashboard resource: URL `/local/protect-camera-card.js?v=0.5.2`, type **JavaScript module**. Change `?v=` on every update so browsers fetch the new file.
 
 ## Configuration
 
@@ -161,7 +161,7 @@ protect-event-person-color: var(--primary-color)
 npm test    # parser, formatting and event selection tests, no dependencies
 ```
 
-Releases are created from tags (`v0.5.1`). The tag must match `CARD_VERSION` in the card.
+Releases are created from tags (`v0.5.2`). The tag must match `CARD_VERSION` in the card.
 
 ## License
 

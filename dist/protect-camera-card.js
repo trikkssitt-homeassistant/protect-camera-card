@@ -17,7 +17,7 @@
  * UniFi Protect integration. These are not a public API and may change between HA releases.
  */
 
-const CARD_VERSION = "0.5.1";
+const CARD_VERSION = "0.5.2";
 
 const DEFAULTS = {
   title: null, // null: translated default
@@ -308,14 +308,20 @@ async function discoverProtect(hass, cams, nvrId, L) {
       if (hit) ids.set(cam.key, hit.id);
       continue;
     }
-    // Automatic: the Protect name is usually the start of the entity name or ID.
-    const st = hass.states[cam.entity];
-    const cands = [norm(st?.attributes.friendly_name), norm(cam.entity.split(".")[1])];
-    let best = null;
-    for (const p of protectCams) {
-      const n = norm(p.title);
-      if (n && cands.some((c) => c.startsWith(n)) && (!best || n.length > norm(best.title).length)) {
-        best = p;
+    // 1) Via the device: the Protect name is the device's original name in HA,
+    //    also when the user has renamed the device (name_by_user).
+    const dev = hass.devices?.[hass.entities?.[cam.entity]?.device_id];
+    const devName = norm(dev?.name);
+    let best = devName ? protectCams.find((p) => norm(p.title) === devName) || null : null;
+    // 2) Fallback: the Protect name appears somewhere in the entity name or ID (longest match wins).
+    if (!best) {
+      const st = hass.states[cam.entity];
+      const cands = [norm(st?.attributes.friendly_name), norm(cam.entity.split(".")[1])];
+      for (const p of protectCams) {
+        const n = norm(p.title);
+        if (n && cands.some((c) => c.includes(n)) && (!best || n.length > norm(best.title).length)) {
+          best = p;
+        }
       }
     }
     if (best) ids.set(cam.key, best.id);
@@ -399,8 +405,9 @@ const STYLE = `
 
   .strip { margin-top: 18px; }
   .strip h3, .side h3 { margin: 0 0 10px; font-size: 1rem; font-weight: 600; }
-  .strip-row { display: flex; gap: 10px; overflow-x: auto; scroll-snap-type: x proximity; padding-bottom: 6px; }
-  .sitem { all: unset; cursor: pointer; flex: none; width: 168px; scroll-snap-align: start; }
+  .strip-row { display: flex; align-items: flex-start; gap: 10px; overflow-x: auto; scroll-snap-type: x proximity; padding-bottom: 6px; }
+  .sitem { all: unset; cursor: pointer; flex: none; width: 168px; scroll-snap-align: start;
+    box-sizing: border-box; display: flex; flex-direction: column; justify-content: flex-start; }
   .sitem.static { cursor: default; }
   .sitem:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; border-radius: 8px; }
   .thumb { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 8px;
